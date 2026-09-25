@@ -49,6 +49,11 @@ type Order = {
   delivery_time: string
   note?: string
   status: string
+  /** Escrito por el webhook de Stripe: pending | paid | failed | expired */
+  payment_status?: string
+  /** whatsapp | stripe */
+  payment_method?: string
+  delivery_type?: string
   total_amount: number
   created_at: string
   order_items: OrderItem[]
@@ -250,6 +255,8 @@ export function OrdersAdmin() {
     switch (status) {
       case "pending":
         return "bg-yellow-100 text-yellow-800 border-yellow-200"
+      case "paid":
+        return "bg-emerald-100 text-emerald-800 border-emerald-200"
       case "confirmed":
         return "bg-blue-100 text-blue-800 border-blue-200"
       case "preparing":
@@ -268,6 +275,7 @@ export function OrdersAdmin() {
   const getStatusLabel = (status: string) => {
     const labels: Record<string, string> = {
       pending: "Pendiente",
+      paid: "Pagado",
       confirmed: "Confirmado",
       preparing: "Preparando",
       shipped: "Enviado",
@@ -275,6 +283,35 @@ export function OrdersAdmin() {
       cancelled: "Cancelado",
     }
     return labels[status] || status
+  }
+
+  /** Badge del estado del pago (independiente del estado logístico). */
+  const getPaymentBadge = (order: Order) => {
+    const paymentStatus = order.payment_status ?? "pending"
+    const isStripe = order.payment_method === "stripe"
+
+    const styles: Record<string, string> = {
+      paid: "bg-emerald-100 text-emerald-800 border-emerald-200",
+      pending: "bg-gray-100 text-gray-700 border-gray-200",
+      failed: "bg-red-100 text-red-800 border-red-200",
+      expired: "bg-orange-100 text-orange-800 border-orange-200",
+      refunded: "bg-blue-100 text-blue-800 border-blue-200",
+    }
+
+    const labels: Record<string, string> = {
+      paid: "Pagado",
+      pending: isStripe ? "Pago pendiente" : "Sin cobrar",
+      failed: "Pago fallido",
+      expired: "Pago caducado",
+      refunded: "Reembolsado",
+    }
+
+    return (
+      <Badge variant="outline" className={styles[paymentStatus] ?? styles.pending}>
+        {isStripe ? "💳 " : "💬 "}
+        {labels[paymentStatus] ?? paymentStatus}
+      </Badge>
+    )
   }
 
   if (loading) {
@@ -352,7 +389,10 @@ export function OrdersAdmin() {
                                 {new Date(order.created_at).toLocaleString("es-ES")}
                               </p>
                             </div>
-                            <Badge className={getStatusColor(order.status)}>{getStatusLabel(order.status)}</Badge>
+                            <div className="flex flex-wrap items-center gap-2 justify-end">
+                              {getPaymentBadge(order)}
+                              <Badge className={getStatusColor(order.status)}>{getStatusLabel(order.status)}</Badge>
+                            </div>
                           </div>
 
                           <div className="grid sm:grid-cols-2 gap-3 text-sm mb-4">
@@ -494,6 +534,7 @@ export function OrdersAdmin() {
                               </SelectTrigger>
                               <SelectContent>
                                 <SelectItem value="pending">Pendiente</SelectItem>
+                                <SelectItem value="paid">Pagado</SelectItem>
                                 <SelectItem value="confirmed">Confirmado</SelectItem>
                                 <SelectItem value="preparing">Preparando</SelectItem>
                                 <SelectItem value="shipped">Enviado</SelectItem>

@@ -7,18 +7,14 @@ import { useCartStore } from "@/lib/cart-store"
 import { Plus, Minus, Check, Package } from "lucide-react"
 import Image from "next/image"
 import { toast } from "sonner"
+// Mismos tamaños/precios que usa el servidor para cobrar (lib/pricing.ts).
+import { PACK_SIZES } from "@/lib/packs"
 
 interface PackBuilderModalProps {
   open: boolean
   onClose: () => void
   cookies: any[]
 }
-
-const PACK_SIZES = [
-  { size: 6, price: 18, discount: "10% de ahorro" },
-  { size: 12, price: 33, discount: "17% de ahorro" },
-  { size: 24, price: 60, discount: "23% de ahorro" },
-]
 
 export function PackBuilderModal({ open, onClose, cookies }: PackBuilderModalProps) {
   const { addItem } = useCartStore()
