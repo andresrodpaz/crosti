@@ -27,6 +27,11 @@ services:
         - NEXT_PUBLIC_SUPABASE_ANON_KEY=${NEXT_PUBLIC_SUPABASE_ANON_KEY}
         - NEXT_PUBLIC_APP_URL=${NEXT_PUBLIC_APP_URL}
         - NEXT_PUBLIC_LOYALTY_ENABLED=${NEXT_PUBLIC_LOYALTY_ENABLED}
+        # Clave PUBLICABLE de Stripe (pk_...). Debe viajar como build arg
+        # porque Next.js incrusta las NEXT_PUBLIC_* en el bundle durante el
+        # build; pasarla sólo por env_file llegaría tarde y /tienda/pago no
+        # podría cargar Stripe.js. La clave secreta NO entra aquí.
+        - NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY=${NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY}
     env_file:
       - .env
     ports:
@@ -54,6 +59,12 @@ services:
       - POSTGRES_URL_NON_POOLING=${POSTGRES_URL_NON_POOLING}
       - POSTGRES_PRISMA_URL=${POSTGRES_PRISMA_URL}
       - NEON_PROJECT_ID=${NEON_PROJECT_ID}
+
+      # Stripe (TEST MODE). Los secretos sólo existen en tiempo de ejecución,
+      # nunca en el build: el servidor los lee desde el entorno del contenedor.
+      - NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY=${NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY}
+      - STRIPE_SECRET_KEY=${STRIPE_SECRET_KEY}
+      - STRIPE_WEBHOOK_SECRET=${STRIPE_WEBHOOK_SECRET}
 
       # Application Configuration
       - NODE_ENV=production

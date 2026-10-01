@@ -24,17 +24,17 @@ WORKDIR /app
 # -----------------------------------------------------------------
 FROM base AS deps
 
-# Copy package files
-COPY package.json pnpm-lock.yaml ./
+# Copy package files.
+# Se usa package-lock.json (npm), que es el lockfile que el proyecto mantiene:
+# así el contenedor instala exactamente el mismo árbol de dependencias que en
+# desarrollo. `npm ci` falla de forma explícita si el lockfile y package.json
+# divergen, en lugar de resolver versiones distintas en silencio.
+COPY package.json package-lock.json ./
 
-# Install pnpm
-RUN npm install -g pnpm
-
-# Install dependencies
-RUN pnpm install --prod
-
-# Install dev dependencies for build
-RUN pnpm install
+# Instala TODAS las dependencias (incluidas las de desarrollo): el build de
+# Next.js necesita typescript y tailwind. La imagen final no las arrastra,
+# porque sólo copia la salida `standalone`.
+RUN npm ci
 
 # -----------------------------------------------------------------
 # STAGE 3: BUILDER - Build the application
@@ -53,20 +53,27 @@ COPY . .
 ENV NEXT_TELEMETRY_DISABLED=1
 ENV NODE_ENV=production
 
-# Build args for Next.js public variables
+# Build args for Next.js public variables.
+# Next.js incrusta las NEXT_PUBLIC_* en el bundle DURANTE EL BUILD: si una no
+# está aquí, en el contenedor vale undefined aunque se pase luego por env_file.
+# Sin NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY, /tienda/pago no puede cargar Stripe.js
+# y el pago con tarjeta aparece como no disponible.
+# Sólo claves PÚBLICAS: STRIPE_SECRET_KEY jamás debe entrar en el build.
 ARG NEXT_PUBLIC_SUPABASE_URL
 ARG NEXT_PUBLIC_SUPABASE_ANON_KEY
 ARG NEXT_PUBLIC_APP_URL
 ARG NEXT_PUBLIC_LOYALTY_ENABLED
+ARG NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY
 
 ENV NEXT_PUBLIC_SUPABASE_URL=$NEXT_PUBLIC_SUPABASE_URL
 ENV NEXT_PUBLIC_SUPABASE_ANON_KEY=$NEXT_PUBLIC_SUPABASE_ANON_KEY
 ENV NEXT_PUBLIC_APP_URL=$NEXT_PUBLIC_APP_URL
 ENV NEXT_PUBLIC_LOYALTY_ENABLED=$NEXT_PUBLIC_LOYALTY_ENABLED
+ENV NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY=$NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY
 
 # Build the Next.js application
 # The standalone output mode is configured in next.config.mjs
-RUN npm install -g pnpm && pnpm run build
+RUN npm run build
 
 # -----------------------------------------------------------------
 # STAGE 4: RUNNER - Production image
