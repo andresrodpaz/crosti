@@ -385,7 +385,11 @@ function ConfirmacionContent() {
                         asChild
                         className="w-full h-14 bg-[#930021] hover:bg-[#7a001b] text-[#F8E19A] font-bold text-lg rounded-xl shadow-lg hover:shadow-xl transition-all"
                       >
-                        <Link href="/tienda/checkout">Reintentar el pago</Link>
+                        {/* Reintentar vuelve al pago del MISMO pedido pendiente;
+                            sin id, se rehace desde los datos de entrega. */}
+                        <Link href={order?.id ? `/tienda/pago?order=${order.id}` : "/tienda/checkout"}>
+                          Reintentar el pago
+                        </Link>
                       </Button>
                     ) : (
                       <Button
@@ -404,7 +408,9 @@ function ConfirmacionContent() {
                         variant="outline"
                         className="h-12 border-2 border-[#930021] text-[#930021] hover:bg-[#930021] hover:text-[#F8E19A] font-semibold rounded-xl transition-colors"
                       >
-                        <Link href="/tienda">Tienda</Link>
+                        {/* Tras un fallo el carrito sigue intacto, así que la
+                            vuelta a /tienda es literalmente "volver al carrito". */}
+                        <Link href="/tienda">{isFailed ? "Volver al carrito" : "Tienda"}</Link>
                       </Button>
                       <Button
                         asChild

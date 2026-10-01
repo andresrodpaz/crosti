@@ -1,17 +1,24 @@
 /**
- * POST /api/checkout — crea el pedido en estado `pending` y abre una sesión de
- * Stripe Checkout.
+ * POST /api/checkout — crea el pedido en estado `pending` y su PaymentIntent.
+ *
+ * El cobro se completa con el Payment Element de Stripe incrustado en
+ * `/tienda/pago`, de modo que el formulario de tarjeta vive dentro de Crosti y
+ * sigue sus estilos. Los datos de tarjeta los captura Stripe.js: nunca tocan
+ * este servidor ni la base de datos.
  *
  * Contrato con el frontend: sólo envía `{ id, quantity }` por producto (más la
  * composición del pack, si lo es). Los precios, subtotales y el total SIEMPRE
  * se calculan aquí contra la base de datos (`lib/pricing.ts`). Cualquier precio
  * o total que llegue en el body se ignora.
+ *
+ * Responde únicamente con `{ orderId }`. El `client_secret` se pide aparte a
+ * `POST /api/checkout/intent`, así la página de pago sobrevive a un refresco.
  */
 import { type NextRequest, NextResponse } from "next/server"
 import { z } from "zod"
 import { createAdminClient } from "@/lib/supabase/admin"
 import { centsToEuros, PricingError, resolveCartPricing } from "@/lib/pricing"
-import { getAppUrl, getStripe, isStripeConfigured } from "@/lib/stripe"
+import { getStripe, isStripeConfigured } from "@/lib/stripe"
 import { STORE_ENABLED } from "@/lib/feature-flags"
 
 export const runtime = "nodejs"
@@ -137,43 +144,35 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Error al crear los items del pedido" }, { status: 500 })
     }
 
-    // ── 3. Sesión de Stripe Checkout ────────────────────────────────────────
-    const appUrl = getAppUrl()
+    // ── 3. PaymentIntent de Stripe ──────────────────────────────────────────
     const stripe = getStripe()
 
-    const session = await stripe.checkout.sessions.create({
-      mode: "payment",
-      locale: "es",
-      customer_email: data.email,
-      client_reference_id: order.id,
-      line_items: pricing.lines.map((line) => ({
-        quantity: line.quantity,
-        price_data: {
-          currency: "eur",
-          unit_amount: line.unitPriceCents,
-          product_data: {
-            name: line.name,
-            ...(line.packCookies?.length
-              ? { description: line.packCookies.map((pc) => `${pc.quantity}× ${pc.cookieName}`).join(", ").slice(0, 500) }
-              : {}),
-            ...(line.imageUrl?.startsWith("http") ? { images: [line.imageUrl] } : {}),
-          },
-        },
-      })),
+    const intent = await stripe.paymentIntents.create({
+      // El importe es el calculado arriba contra la base de datos, en céntimos.
+      amount: pricing.totalCents,
+      currency: "eur",
+      // Sólo tarjeta. Fijarlo explícitamente desactiva los métodos automáticos
+      // (Klarna, Bancontact, MB WAY, Bizum…) que el dashboard activaba por
+      // defecto: ningún otro método puede cobrar este pedido.
+      //
+      // `card` es también el tipo que cubriría Apple Pay y Google Pay, pero en
+      // esta fase están apagados en el frontend (`WALLETS_ENABLED` en
+      // `lib/feature-flags.ts`), así que sólo se ofrece tarjeta.
+      payment_method_types: ["card"],
+      receipt_email: data.email,
+      description: `Pedido Crosti #${order.id.slice(0, 8).toUpperCase()}`,
       // El webhook identifica el pedido por aquí.
       metadata: { orderId: order.id },
-      payment_intent_data: { metadata: { orderId: order.id } },
-      success_url: `${appUrl}/tienda/confirmacion?order=${order.id}&session_id={CHECKOUT_SESSION_ID}`,
-      cancel_url: `${appUrl}/tienda/pago?order=${order.id}&cancelado=1`,
     })
 
-    if (!session.url) {
-      throw new Error("Stripe no devolvió una URL de pago")
+    if (!intent.client_secret) {
+      throw new Error("Stripe no devolvió un client_secret")
     }
 
-    await supabase.from("orders").update({ stripe_session_id: session.id }).eq("id", order.id)
+    await supabase.from("orders").update({ stripe_payment_intent_id: intent.id }).eq("id", order.id)
 
-    return NextResponse.json({ url: session.url, orderId: order.id })
+    // Nunca devolvemos el client_secret aquí: lo pide `/api/checkout/intent`.
+    return NextResponse.json({ orderId: order.id })
   } catch (error) {
     if (error instanceof PricingError) {
       console.warn("[checkout] Carrito rechazado:", error.code, error.message)

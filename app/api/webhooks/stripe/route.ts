@@ -1,8 +1,14 @@
 /**
  * POST /api/webhooks/stripe — única fuente de verdad del estado del pago.
  *
- * La página de éxito de Stripe NO marca nada como pagado: sólo este webhook,
- * tras verificar la firma, escribe `payment_status = paid`.
+ * Que el navegador llegue a la página de confirmación NO marca nada como
+ * pagado: sólo este webhook, tras verificar la firma, escribe
+ * `payment_status = paid`.
+ *
+ * Eventos gestionados:
+ *  - `payment_intent.succeeded`      → pedido pagado (flujo actual)
+ *  - `payment_intent.payment_failed` → pedido fallido
+ *  - `checkout.session.*`            → flujo anterior de Stripe Checkout
  *
  * Idempotente: el UPDATE lleva `.neq("payment_status", "paid")`, de modo que un
  * reenvío del mismo evento (o un evento duplicado) no vuelve a actualizar ni
@@ -29,19 +35,17 @@ function paymentIntentId(session: Stripe.Checkout.Session): string | null {
   return typeof pi === "string" ? pi : pi.id
 }
 
-async function handleCheckoutCompleted(session: Stripe.Checkout.Session) {
-  const orderId = getOrderId(session)
-  if (!orderId) {
-    console.error("[stripe-webhook] Sesión sin orderId:", session.id)
-    return
-  }
-
-  // Con métodos de pago asíncronos la sesión puede completarse sin estar pagada.
-  if (session.payment_status !== "paid") {
-    console.log("[stripe-webhook] Sesión completada pendiente de pago:", session.id)
-    return
-  }
-
+/**
+ * Marca el pedido como pagado y lo prepara (factura + emails).
+ *
+ * Es el único punto del sistema que escribe `payment_status = paid`, y lo
+ * comparten el flujo actual (Payment Element → `payment_intent.succeeded`) y
+ * el antiguo (Stripe Checkout → `checkout.session.completed`).
+ */
+async function markOrderPaid(
+  orderId: string,
+  refs: { sessionId?: string | null; paymentIntentId?: string | null },
+) {
   const supabase = createAdminClient()
 
   // Compare-and-set: sólo actualiza si aún no estaba pagado → idempotencia.
@@ -50,8 +54,8 @@ async function handleCheckoutCompleted(session: Stripe.Checkout.Session) {
     .update({
       status: "paid",
       payment_status: "paid",
-      stripe_session_id: session.id,
-      stripe_payment_intent_id: paymentIntentId(session),
+      ...(refs.sessionId ? { stripe_session_id: refs.sessionId } : {}),
+      ...(refs.paymentIntentId ? { stripe_payment_intent_id: refs.paymentIntentId } : {}),
       paid_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
     })
@@ -101,6 +105,40 @@ async function handleCheckoutCompleted(session: Stripe.Checkout.Session) {
   )
 }
 
+/**
+ * Flujo actual: Payment Element en `/tienda/pago`. Stripe cobra la tarjeta y
+ * emite `payment_intent.succeeded`. Que el navegador vuelva a la página de
+ * confirmación no prueba nada: el pago sólo se da por bueno aquí.
+ */
+async function handlePaymentIntentSucceeded(intent: Stripe.PaymentIntent) {
+  const orderId = intent.metadata?.orderId
+  if (!orderId) {
+    console.error("[stripe-webhook] PaymentIntent sin orderId:", intent.id)
+    return
+  }
+  await markOrderPaid(orderId, { paymentIntentId: intent.id })
+}
+
+/**
+ * Flujo anterior (Stripe Checkout alojado). Se mantiene para que cualquier
+ * sesión que siguiera viva al desplegar el Payment Element se cobre igual.
+ */
+async function handleCheckoutCompleted(session: Stripe.Checkout.Session) {
+  const orderId = getOrderId(session)
+  if (!orderId) {
+    console.error("[stripe-webhook] Sesión sin orderId:", session.id)
+    return
+  }
+
+  // Con métodos de pago asíncronos la sesión puede completarse sin estar pagada.
+  if (session.payment_status !== "paid") {
+    console.log("[stripe-webhook] Sesión completada pendiente de pago:", session.id)
+    return
+  }
+
+  await markOrderPaid(orderId, { sessionId: session.id, paymentIntentId: paymentIntentId(session) })
+}
+
 async function markPaymentStatus(session: Stripe.Checkout.Session, paymentStatus: string, orderStatus?: string) {
   const orderId = getOrderId(session)
   if (!orderId) return
@@ -118,6 +156,49 @@ async function markPaymentStatus(session: Stripe.Checkout.Session, paymentStatus
     .neq("payment_status", "paid")
 
   if (error) console.error("[stripe-webhook] Error actualizando el estado del pago:", error)
+}
+
+/**
+ * Cobro rechazado (tarjeta denegada, fondos insuficientes, 3DS fallido…).
+ *
+ * El PaymentIntent lleva `metadata.orderId` porque `POST /api/checkout` lo
+ * adjunta en `payment_intent_data`. Marcamos el pedido como `failed` para que
+ * la vista de confirmación muestre el error, pero NO cerramos la puerta: si el
+ * cliente reintenta con otra tarjeta en la misma sesión de Stripe, llegará
+ * después `checkout.session.completed` y volverá a `paid` (el compare-and-set
+ * sólo impide degradar un pedido ya cobrado, no recuperar uno fallido).
+ *
+ * El motivo técnico del rechazo queda sólo en el log del servidor; al cliente
+ * se le enseña un mensaje genérico.
+ */
+async function handlePaymentIntentFailed(intent: Stripe.PaymentIntent) {
+  const orderId = intent.metadata?.orderId
+  if (!orderId) {
+    console.warn("[stripe-webhook] PaymentIntent sin orderId:", intent.id)
+    return
+  }
+
+  console.warn(
+    "[stripe-webhook] Pago rechazado para el pedido",
+    orderId,
+    intent.last_payment_error?.code ?? intent.last_payment_error?.type ?? "sin detalle",
+  )
+
+  const supabase = createAdminClient()
+  const { error } = await supabase
+    .from("orders")
+    .update({
+      payment_status: "failed",
+      stripe_payment_intent_id: intent.id,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", orderId)
+    .neq("payment_status", "paid")
+
+  if (error) {
+    console.error("[stripe-webhook] Error marcando el pago como fallido:", error)
+    throw error
+  }
 }
 
 export async function POST(request: NextRequest) {
@@ -144,6 +225,12 @@ export async function POST(request: NextRequest) {
 
   try {
     switch (event.type) {
+      // ── Flujo actual: Payment Element ──────────────────────────────────────
+      case "payment_intent.succeeded":
+        await handlePaymentIntentSucceeded(event.data.object as Stripe.PaymentIntent)
+        break
+
+      // ── Flujo anterior: Stripe Checkout alojado ────────────────────────────
       case "checkout.session.completed":
         await handleCheckoutCompleted(event.data.object as Stripe.Checkout.Session)
         break
@@ -158,6 +245,10 @@ export async function POST(request: NextRequest) {
 
       case "checkout.session.expired":
         await markPaymentStatus(event.data.object as Stripe.Checkout.Session, "expired", "cancelled")
+        break
+
+      case "payment_intent.payment_failed":
+        await handlePaymentIntentFailed(event.data.object as Stripe.PaymentIntent)
         break
 
       default:

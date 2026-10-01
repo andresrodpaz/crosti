@@ -1,7 +1,7 @@
 /**
  * Comprobación manual del webhook de Stripe (firma + idempotencia).
  *
- * Crea un pedido de prueba, firma un evento `checkout.session.completed` con
+ * Crea un pedido de prueba, firma un evento `payment_intent.succeeded` con
  * `STRIPE_WEBHOOK_SECRET` y lo envía DOS veces al endpoint local. Verifica que:
  *   1. una firma inválida se rechaza con 400,
  *   2. el primer evento marca el pedido como pagado,
@@ -12,7 +12,7 @@
  */
 import "dotenv/config"
 import pg from "pg"
-import Stripe from "stripe"
+import crypto from "node:crypto"
 
 const BASE = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000"
 const secret = process.env.STRIPE_WEBHOOK_SECRET
@@ -25,7 +25,6 @@ const connectionString = (process.env.SUPABASE_POSTGRES_URL_NON_POOLING || "")
   .replace(/([?&])sslmode=[^&]*(&|$)/, "$1")
   .replace(/[?&]$/, "")
 const db = new pg.Client({ connectionString, ssl: { rejectUnauthorized: false } })
-const stripe = new Stripe("sk_test_placeholder_not_used_for_signing")
 
 await db.connect()
 
@@ -44,67 +43,77 @@ await db.query(
 )
 console.log("Pedido de prueba creado:", orderId)
 
+// Evento del flujo actual: Payment Element → payment_intent.succeeded.
 const payload = JSON.stringify({
   id: "evt_test_idempotency",
   object: "event",
-  type: "checkout.session.completed",
+  type: "payment_intent.succeeded",
   data: {
     object: {
-      id: "cs_test_idempotency_check",
-      object: "checkout.session",
-      payment_status: "paid",
-      payment_intent: "pi_test_idempotency_check",
-      client_reference_id: orderId,
+      id: "pi_test_idempotency_check",
+      object: "payment_intent",
+      amount: 820,
+      currency: "eur",
+      status: "succeeded",
       metadata: { orderId },
     },
   },
 })
 
-const send = (headers) =>
+/** Cabecera `stripe-signature` tal y como la firma Stripe (HMAC-SHA256). */
+function signature(body, timestamp) {
+  const mac = crypto.createHmac("sha256", secret).update(`${timestamp}.${body}`).digest("hex")
+  return `t=${timestamp},v1=${mac}`
+}
+
+const post = (body, sig) =>
   fetch(`${BASE}/api/webhooks/stripe`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", ...headers },
-    body: payload,
+    headers: { "Content-Type": "application/json", "stripe-signature": sig },
+    body,
   })
 
-const readState = async () => {
-  const res = await db.query(
-    "SELECT status, payment_status, stripe_session_id, stripe_payment_intent_id, paid_at, updated_at FROM orders WHERE id = $1",
+const orderState = async () => {
+  const { rows } = await db.query(
+    "SELECT status, payment_status, stripe_payment_intent_id, paid_at, updated_at FROM orders WHERE id=$1",
     [orderId],
   )
-  return res.rows[0]
+  return rows[0]
 }
 
-try {
-  // 1. Firma inválida
-  const bad = await send({ "stripe-signature": "t=1,v1=firmafalsa" })
-  console.log("1) Firma inválida →", bad.status, await bad.text())
+const timestamp = Math.floor(Date.now() / 1000)
+const validSig = signature(payload, timestamp)
 
-  const signature = stripe.webhooks.generateTestHeaderString({ payload, secret })
+// 1) Firma inválida → debe rechazarse sin tocar nada.
+const bad = await post(payload, `t=${timestamp},v1=${"0".repeat(64)}`)
+console.log("1) Firma inválida →", bad.status, await bad.text())
 
-  // 2. Evento legítimo
-  const first = await send({ "stripe-signature": signature })
-  console.log("2) Evento válido →", first.status, await first.text())
-  const afterFirst = await readState()
-  console.log("   Estado tras el primer evento:", afterFirst)
+// 2) Evento válido → pedido pagado.
+const first = await post(payload, validSig)
+console.log("2) Evento válido →", first.status, await first.text())
+const afterFirst = await orderState()
+console.log("   Estado tras el primer evento:", afterFirst)
 
-  // 3. Mismo evento otra vez
-  const second = await send({ "stripe-signature": signature })
-  console.log("3) Evento duplicado →", second.status, await second.text())
-  const afterSecond = await readState()
-  console.log("   Estado tras el duplicado:", afterSecond)
+// 3) Mismo evento repetido → sin efecto.
+const second = await post(payload, validSig)
+console.log("3) Evento duplicado →", second.status, await second.text())
+const afterSecond = await orderState()
+console.log("   Estado tras el duplicado:", afterSecond)
 
-  const { rowCount } = await db.query("SELECT 1 FROM orders WHERE id = $1", [orderId])
-  console.log("\nRESULTADO")
-  console.log("  pagado:", afterFirst.payment_status === "paid" && afterFirst.status === "paid")
-  console.log("  payment_intent guardado:", afterFirst.stripe_payment_intent_id === "pi_test_idempotency_check")
-  console.log("  sin duplicar el pedido:", rowCount === 1)
-  console.log(
-    "  duplicado sin efecto:",
-    afterFirst.updated_at.getTime() === afterSecond.updated_at.getTime(),
-  )
-} finally {
-  await db.query("DELETE FROM orders WHERE id = $1", [orderId])
-  console.log("\nPedido de prueba eliminado.")
-  await db.end()
-}
+const { rows: count } = await db.query("SELECT count(*)::int AS n FROM orders WHERE id=$1", [orderId])
+
+console.log("\nRESULTADO")
+console.log("  firma inválida rechazada:", bad.status === 400)
+console.log("  pagado:", afterFirst.payment_status === "paid")
+console.log("  payment_intent guardado:", afterFirst.stripe_payment_intent_id === "pi_test_idempotency_check")
+console.log("  sin duplicar el pedido:", count[0].n === 1)
+console.log(
+  "  duplicado sin efecto:",
+  afterFirst.paid_at?.toISOString?.() === afterSecond.paid_at?.toISOString?.() &&
+    afterFirst.updated_at?.toISOString?.() === afterSecond.updated_at?.toISOString?.(),
+)
+
+await db.query("DELETE FROM order_items WHERE order_id=$1", [orderId])
+await db.query("DELETE FROM orders WHERE id=$1", [orderId])
+console.log("\nPedido de prueba eliminado.")
+await db.end()

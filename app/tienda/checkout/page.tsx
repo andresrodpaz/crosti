@@ -64,7 +64,7 @@ export default function CheckoutPage() {
     note: formData.note,
   })
 
-  // ── Acción principal: pago con tarjeta vía Stripe Checkout ────────────────
+  // ── Acción principal: pago con tarjeta (Stripe Payment Element) ───────────
   const handleStripeCheckout = async (e: React.FormEvent) => {
     e.preventDefault()
     if (paying || submitting || orderSent) return
@@ -80,14 +80,15 @@ export default function CheckoutPage() {
 
       const data = await res.json().catch(() => ({}))
 
-      if (!res.ok || !data.url) {
+      if (!res.ok || !data.orderId) {
         setSubmitError(data.error || "No se pudo iniciar el pago. Inténtalo de nuevo.")
         setPaying(false)
         return
       }
 
-      // El carrito NO se vacía aquí: si el cliente cancela, lo conserva.
-      window.location.href = data.url
+      // El carrito NO se vacía aquí: si el pago falla o se abandona, se conserva.
+      // El formulario de tarjeta vive en /tienda/pago, dentro de Crosti.
+      router.push(`/tienda/pago?order=${data.orderId}`)
     } catch (err) {
       console.error("[Checkout] Error iniciando el pago:", err)
       setSubmitError("Error de red al iniciar el pago. Inténtalo de nuevo.")
