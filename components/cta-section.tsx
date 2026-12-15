@@ -3,6 +3,7 @@
 import type React from "react"
 import Link from "next/link"
 import { ShoppingBag, MapPin } from "lucide-react"
+import { STORE_ENABLED } from "@/lib/feature-flags"
 
 export function CTASection() {
   const scrollToContact = (e: React.MouseEvent<HTMLAnchorElement>) => {
@@ -30,7 +31,9 @@ export function CTASection() {
           ¿Listo para probar Crosti?
         </h2>
         <p className="text-white/90 text-sm mb-6 md:mb-8 max-w-md mx-auto px-4">
-          Compra online con entrega programada o visita nuestra tienda en Barcelona
+          {STORE_ENABLED
+            ? "Compra online con entrega programada o visita nuestra tienda en Barcelona"
+            : "Descubre nuestras galletas recién horneadas y visita nuestra tienda en Barcelona"}
         </p>
         <div className="flex flex-col sm:flex-row gap-4 justify-center items-center px-4">
           <Link

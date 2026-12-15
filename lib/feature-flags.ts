@@ -5,13 +5,14 @@
 /**
  * Tienda online (`/tienda`, carrito, checkout, pago, confirmación y `POST /api/orders`).
  *
- * Activa: catálogo, carrito, checkout (Stripe + WhatsApp), confirmación,
- * `POST /api/orders` y `POST /api/checkout`. Poner a `false` vuelve a ocultar
- * toda la tienda sin borrar nada.
+ * Deshabilitada temporalmente: nada se ha borrado, sólo queda oculto detrás de
+ * este flag (catálogo, carrito, checkout Stripe + WhatsApp, confirmación,
+ * `POST /api/orders`, `POST /api/checkout` y `POST /api/checkout/intent`).
+ * Para volver a activar la tienda, pon esta constante a `true`.
  */
 // El tipo explícito `boolean` evita que TS estreche el literal y marque como
 // muerto el código de la tienda cuando el flag está apagado.
-export const STORE_ENABLED: boolean = true
+export const STORE_ENABLED: boolean = false
 
 /**
  * Monederos digitales (Apple Pay / Google Pay) en `/tienda/pago`.

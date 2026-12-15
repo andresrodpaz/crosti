@@ -1,4 +1,5 @@
 import { redirect } from "next/navigation"
+import { STORE_ENABLED } from "@/lib/feature-flags"
 
 /**
  * Alias de `/tienda/confirmacion`.
@@ -12,6 +13,10 @@ export default async function PedidoConfirmadoPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>
 }) {
+  if (!STORE_ENABLED) {
+    redirect("/")
+  }
+
   const params = await searchParams
   const query = new URLSearchParams()
 
